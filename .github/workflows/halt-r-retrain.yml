@@ -2,10 +2,10 @@ name: halt-r-retrain
 on:
   workflow_dispatch: {}
 permissions:
-  contents: write
+  contents: read
 jobs:
   smoke:
-    name: smoke new-data old-recipe (V13, 64/2/2, 5k)
+    name: CPU pipeline smoke (not a comparative experiment)
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -22,72 +22,12 @@ jobs:
           cc -O2 -std=c11 -Wall -o /tmp/c-retrain-corpus halt-r/c-retrain-corpus.c
           /tmp/c-retrain-corpus --out /tmp/retrain --copies 1 --w 8
           wc -c /tmp/retrain/retrain-train.txt /tmp/retrain/retrain-full.txt
-      - name: train smoke (CPU)
+      - name: train tiny GPT smoke (CPU)
         run: python3 halt-r/train-tiny-lm.py --data /tmp/retrain/retrain-train.txt --out out/smoke --tag smoke --block 8 --iters 5000
-      - name: export GGUF
+      - name: export GGUF smoke artifact
         run: python3 halt-r/export-gguf.py --pt out/smoke/tiny.pt --vocab out/smoke/vocab.json --ref out/smoke/ref-smoke.json --out out/smoke/tinygpt-smoke.gguf
       - uses: actions/upload-artifact@v4
         with:
           name: retrain-smoke
           path: out/smoke/
           retention-days: 30
-  matrix:
-    name: retrain ${{ matrix.arm }} (new-data curriculum x recipe)
-    needs: smoke
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
-    strategy:
-      fail-fast: false
-      max-parallel: 5
-      matrix:
-        include:
-          - arm: A-old-old
-            copies: 1
-            iters: 5000
-          - arm: B-old-new
-            copies: 1
-            iters: 5000
-          - arm: C-new-old
-            copies: 1
-            iters: 5000
-          - arm: D-new-new
-            copies: 1
-            iters: 5000
-          - arm: E-selfplay
-            copies: 1
-            iters: 5000
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-      - name: install torch CPU
-        run: |
-          pip install torch --index-url https://download.pytorch.org/whl/cpu
-          pip install numpy
-      - name: build corpus generator (C, stdlib only)
-        run: |
-          cc -O2 -std=c11 -Wall -o /tmp/c-retrain-corpus halt-r/c-retrain-corpus.c
-          /tmp/c-retrain-corpus --out /tmp/retrain --copies ${{ matrix.copies }} --w 8
-      - name: train ${{ matrix.arm }} (CPU)
-        run: python3 halt-r/train-tiny-lm.py --data /tmp/retrain/retrain-train.txt --out out/${{ matrix.arm }} --tag ${{ matrix.arm }} --block 8 --iters ${{ matrix.iters }}
-      - uses: actions/upload-artifact@v4
-        with:
-          name: retrain-${{ matrix.arm }}
-          path: out/${{ matrix.arm }}/
-          retention-days: 30
-  collect:
-    name: collect retrain verdict
-    needs: matrix
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with:
-          pattern: retrain-*
-          path: models/
-      - name: verdict table (McNemar + bigram + novelty, per frozen pre-reg)
-        run: |
-          python3 halt-r/retrain-collect.py models/ --out halt-r/retrain-verdict.json --md halt-r/retrain-verdict.md || echo "collect script owed before matrix GO"
-          cat halt-r/retrain-verdict.md 2>/dev/null || true
